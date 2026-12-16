@@ -1,0 +1,12 @@
+node_modules/
+dist/
+build/
+coverage/
+target/
+.next/
+out/
+vendor/
+*.min.js
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
