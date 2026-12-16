@@ -1,24 +1,57 @@
-# Compiled class file
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.secret
+*.secrets
+/secrets/
+/credentials/
+
+# Private keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+
+# Java / Maven
 *.class
-
-# Log file
-*.log
-
-# BlueJ files
-*.ctxt
-
-# Mobile Tools for Java (J2ME)
-.mtj.tmp/
-
-# Package Files #
 *.jar
 *.war
 *.nar
 *.ear
+target/
+hs_err_pid*
+replay_pid*
+
+# Node.js
+node_modules/
+dist/
+build/
+coverage/
+
+# Logs and temporary files
+*.log
+logs/
+tmp/
+temp/
+
+# IDEs and editors
+.vscode/
+.idea/
+*.iml
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+
+# Archives
 *.zip
 *.tar.gz
 *.rar
-
-# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
-hs_err_pid*
-replay_pid*
