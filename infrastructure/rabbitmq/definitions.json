@@ -1,0 +1,147 @@
+
+{
+  "rabbitmq_version": "4.4.2",
+  "rabbitmq_definition_format": "cluster",
+  "vhosts": [
+    {
+      "name": "/",
+      "description": "Default virtual host",
+      "tags": [],
+      "default_queue_type": "classic"
+    }
+  ],
+  "exchanges": [
+    {
+      "name": "secureops.dlx",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "secureops.events",
+      "vhost": "/",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "secureops.retry",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    }
+  ],
+  "queues": [
+    {
+      "name": "agent-gateway.scan-requested",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "classic"
+      }
+    },
+    {
+      "name": "agent-gateway.scan-requested.retry",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "classic",
+        "x-message-ttl": 10000,
+        "x-dead-letter-exchange": "secureops.events",
+        "x-dead-letter-routing-key": "agent-gateway.scan-requested"
+      }
+    },
+    {
+      "name": "agent-gateway.scan-requested.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "classic"
+      }
+    },
+    {
+      "name": "audit.scan-requested",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "classic"
+      }
+    },
+    {
+      "name": "finding.scan-requested.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "classic"
+      }
+    }
+  ],
+  "bindings": [
+    {
+      "source": "secureops.events",
+      "vhost": "/",
+      "destination": "agent-gateway.scan-requested",
+      "destination_type": "queue",
+      "routing_key": "scan.requested",
+      "arguments": {}
+    },
+    {
+      "source": "secureops.events",
+      "vhost": "/",
+      "destination": "agent-gateway.scan-requested",
+      "destination_type": "queue",
+      "routing_key": "agent-gateway.scan-requested",
+      "arguments": {}
+    },
+    {
+      "source": "secureops.events",
+      "vhost": "/",
+      "destination": "audit.scan-requested",
+      "destination_type": "queue",
+      "routing_key": "scan.requested",
+      "arguments": {}
+    },
+    {
+      "source": "secureops.retry",
+      "vhost": "/",
+      "destination": "agent-gateway.scan-requested.retry",
+      "destination_type": "queue",
+      "routing_key": "agent-gateway.scan-requested.retry",
+      "arguments": {}
+    },
+    {
+      "source": "secureops.dlx",
+      "vhost": "/",
+      "destination": "agent-gateway.scan-requested.dlq",
+      "destination_type": "queue",
+      "routing_key": "agent-gateway.scan-requested.failed",
+      "arguments": {}
+    }
+  ],
+  "policies": [
+    {
+      "name": "secureops-agent-gateway-retry",
+      "vhost": "/",
+      "pattern": "^agent-gateway\\.scan-requested$",
+      "apply-to": "queues",
+      "priority": 10,
+      "definition": {
+        "dead-letter-exchange": "secureops.retry",
+        "dead-letter-routing-key": "agent-gateway.scan-requested.retry"
+      }
+    }
+  ]
+}
