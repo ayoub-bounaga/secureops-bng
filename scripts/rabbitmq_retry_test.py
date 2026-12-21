@@ -7,16 +7,19 @@ from pathlib import Path
 import pika
 
 
-MAIN_QUEUE = "finding.scan-requested"
-RETRY_QUEUE = "finding.scan-requested.retry"
-DLQ = "finding.scan-requested.dlq"
+# RabbitMQ topology
+MAIN_QUEUE = "agent-gateway.scan-requested"
+RETRY_QUEUE = "agent-gateway.scan-requested.retry"
+DLQ = "agent-gateway.scan-requested.dlq"
+AUDIT_QUEUE = "audit.scan-requested"
 
 MAIN_EXCHANGE = "secureops.events"
 DLX_EXCHANGE = "secureops.dlx"
 
-MAIN_ROUTING_KEY = "scan.requested"
-DLQ_ROUTING_KEY = "scan.requested.failed"
+MAIN_ROUTING_KEY = "agent-gateway.scan-requested"
+DLQ_ROUTING_KEY = "agent-gateway.scan-requested.failed"
 
+# Retry configuration
 MAX_ATTEMPTS = 3
 TIMEOUT_SECONDS = 90
 
@@ -24,7 +27,12 @@ TIMEOUT_SECONDS = 90
 def load_env():
     env = {}
 
-    for line in Path(".env").read_text(
+    env_file = Path(".env")
+
+    if not env_file.is_file():
+        raise RuntimeError(".env file not found.")
+
+    for line in env_file.read_text(
         encoding="utf-8-sig"
     ).splitlines():
         line = line.strip()
@@ -43,6 +51,7 @@ def queue_count(channel, queue):
         queue=queue,
         passive=True
     )
+
     return result.method.message_count
 
 
@@ -69,7 +78,7 @@ def find_message_in_queue(channel, queue, target_id):
     """
     Inspect messages without acknowledging or deleting them.
 
-    Every delivery is requeued before returning.
+    All inspected messages are requeued.
     The target is identified by its unique message_id.
     """
     held_delivery_tags = []
@@ -92,8 +101,6 @@ def find_message_in_queue(channel, queue, target_id):
                 break
 
     finally:
-        # Requeue all messages read during inspection.
-        # No message is acknowledged or deleted.
         if held_delivery_tags:
             channel.basic_nack(
                 delivery_tag=held_delivery_tags[-1],
@@ -115,7 +122,10 @@ def main():
             "RabbitMQ credentials missing from .env"
         )
 
-    credentials = pika.PlainCredentials(username, password)
+    credentials = pika.PlainCredentials(
+        username,
+        password
+    )
 
     connection = pika.BlockingConnection(
         pika.ConnectionParameters(
@@ -127,29 +137,36 @@ def main():
         )
     )
 
-    channel = connection.channel()
-    channel.confirm_delivery()
-
-    test_id = str(uuid.uuid4())
-
     try:
-        # Preserve existing messages in Main and Retry.
+        channel = connection.channel()
+        channel.confirm_delivery()
+
+        test_id = str(uuid.uuid4())
+
+        # Check initial queue states.
         initial_main = queue_count(channel, MAIN_QUEUE)
         initial_retry = queue_count(channel, RETRY_QUEUE)
+        initial_dlq_count = queue_count(channel, DLQ)
+        initial_audit = queue_count(channel, AUDIT_QUEUE)
 
+        # Never interfere with existing Main or Retry messages.
         if initial_main != 0 or initial_retry != 0:
             raise RuntimeError(
-                "Main or Retry queue is not empty: "
+                "Main or Retry queue is not empty. "
                 f"Main={initial_main}, Retry={initial_retry}. "
                 "Test stopped to preserve existing messages."
             )
 
-        # Record existing DLQ messages.
-        initial_dlq_count = queue_count(channel, DLQ)
+        print("Initial queue counts:")
+        print(f"Main:  {initial_main}")
+        print(f"Retry: {initial_retry}")
+        print(f"DLQ:   {initial_dlq_count}")
+        print(f"Audit: {initial_audit}")
 
         # Intentionally malformed JSON.
         body = b'{"scanId":"TEST-001","repository":'
 
+        # Publish directly to Agent Gateway routing key.
         channel.basic_publish(
             exchange=MAIN_EXCHANGE,
             routing_key=MAIN_ROUTING_KEY,
@@ -165,7 +182,7 @@ def main():
             mandatory=True
         )
 
-        print(f"Published test message: {test_id}")
+        print(f"\nPublished test message: {test_id}")
 
         deadline = time.monotonic() + TIMEOUT_SECONDS
         completed = False
@@ -180,11 +197,13 @@ def main():
                 time.sleep(1)
                 continue
 
+            # Never consume an unrelated message.
             if properties.message_id != test_id:
                 channel.basic_nack(
                     delivery_tag=method.delivery_tag,
                     requeue=True
                 )
+
                 raise RuntimeError(
                     "Unexpected message received from Main. "
                     "Message was requeued; test stopped."
@@ -193,6 +212,7 @@ def main():
             rejected_count = get_main_rejection_count(
                 properties.headers
             )
+
             attempt = rejected_count + 1
 
             if attempt > MAX_ATTEMPTS:
@@ -200,18 +220,22 @@ def main():
                     delivery_tag=method.delivery_tag,
                     requeue=True
                 )
+
                 raise RuntimeError(
                     "Attempt count exceeded configured maximum."
                 )
 
-            print(f"Attempt {attempt}/{MAX_ATTEMPTS}")
+            print(f"\nAttempt {attempt}/{MAX_ATTEMPTS}")
 
+            # Simulate JSON validation by the consumer.
             try:
                 json.loads(message)
+
                 channel.basic_nack(
                     delivery_tag=method.delivery_tag,
                     requeue=True
                 )
+
                 raise RuntimeError(
                     "Expected invalid JSON, but message was valid."
                 )
@@ -220,23 +244,19 @@ def main():
                 print("Invalid JSON detected.")
 
             if attempt < MAX_ATTEMPTS:
-                # Main queue policy should route the rejected
-                # message to the Retry queue.
+                # RabbitMQ policy sends rejected messages to Retry.
                 channel.basic_nack(
                     delivery_tag=method.delivery_tag,
                     requeue=False
                 )
 
-                print(
-                    "Rejected: RabbitMQ policy should route to Retry."
-                )
-                print(
-                    "Waiting for TTL and return to Main..."
-                )
+                print("Message rejected.")
+                print("Waiting for Retry queue TTL (10 seconds)...")
+
                 continue
 
             # Third failed attempt:
-            # publish to DLQ and confirm before acknowledging Main.
+            # Publish to DLQ before acknowledging the original.
             channel.basic_publish(
                 exchange=DLX_EXCHANGE,
                 routing_key=DLQ_ROUTING_KEY,
@@ -258,7 +278,8 @@ def main():
             )
 
             print(
-                "Third attempt failed: message published to DLQ."
+                "Third attempt failed: "
+                "message published to DLQ."
             )
 
             completed = True
@@ -269,7 +290,7 @@ def main():
                 "Timed out waiting for test message."
             )
 
-        # Locate the exact test message among existing DLQ messages.
+        # Verify exact test message in DLQ.
         found_in_dlq = find_message_in_queue(
             channel,
             DLQ,
@@ -281,31 +302,38 @@ def main():
                 "Test message was not found in DLQ."
             )
 
-        print(
-            "Verified: exact test message found in DLQ."
-        )
+        print("\nVerified: exact test message found in DLQ.")
 
+        # Final queue counts.
         final_main = queue_count(channel, MAIN_QUEUE)
         final_retry = queue_count(channel, RETRY_QUEUE)
         final_dlq = queue_count(channel, DLQ)
+        final_audit = queue_count(channel, AUDIT_QUEUE)
 
         print("\nFinal queue counts:")
         print(f"Main:  {final_main}")
         print(f"Retry: {final_retry}")
         print(f"DLQ:   {final_dlq}")
+        print(f"Audit: {final_audit}")
 
+        # Final assertions.
         if (
             final_main == 0
             and final_retry == 0
             and final_dlq == initial_dlq_count + 1
+            and final_audit == initial_audit
         ):
             print(
                 "\nSUCCESS: Test message reached DLQ "
                 "after 3 attempts."
             )
-        else:
             print(
-                "\nCHECK REQUIRED: Unexpected queue counts."
+                "Audit queue remained unchanged."
+            )
+
+        else:
+            raise RuntimeError(
+                "CHECK REQUIRED: Unexpected queue counts."
             )
 
     finally:

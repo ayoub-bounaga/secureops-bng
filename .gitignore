@@ -55,3 +55,9 @@ desktop.ini
 *.zip
 *.tar.gz
 *.rar
+# Python
+__pycache__/
+*.py[cod]
+
+# RabbitMQ exports (review before sharing or committing)
+rabbitmq-definitions*.json
